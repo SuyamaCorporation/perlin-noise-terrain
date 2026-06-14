@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Perlin Noise 地形ジェネレータ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Hiragino Sans", "Yu Gothic", sans-serif; }
+  canvas { image-rendering: pixelated; max-width: 100%; height: auto; }
+  input[type="range"] { accent-color: #0ea5e9; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+<div class="max-w-6xl mx-auto p-4 md:p-6">
+  <header class="mb-4">
+    <h1 class="text-2xl md:text-3xl font-bold">Perlin Noise 地形ジェネレータ</h1>
+    <p class="text-sm text-slate-600 mt-1">疑似乱数ベクトル＋fade補間による公知ノイズ実装。標高に応じて配色（海/砂/草/森/雪）。</p>
+  </header>
+
+  <div class="grid md:grid-cols-3 gap-4">
+    <div class="md:col-span-2 bg-white rounded-lg shadow p-3">
+      <canvas id="cv" width="600" height="600" class="w-full border border-slate-200 rounded" aria-label="地形プレビュー"></canvas>
+      <div class="mt-3 flex flex-wrap gap-2">
+        <button id="genBtn" class="px-4 py-2 bg-sky-600 text-white rounded hover:bg-sky-700">生成</button>
+        <button id="randBtn" class="px-4 py-2 bg-emerald-600 text-white rounded hover:bg-emerald-700">ランダムシード</button>
+        <button id="pngBtn" class="px-4 py-2 bg-slate-700 text-white rounded hover:bg-slate-800">PNG保存</button>
+      </div>
+    </div>
+
+    <div class="bg-white rounded-lg shadow p-3 space-y-3">
+      <div>
+        <label class="block text-sm font-semibold mb-1" for="seed">シード値 <span id="seedV" class="text-slate-500">1</span></label>
+        <input id="seed" type="number" value="1" min="0" max="999999" class="w-full border border-slate-300 rounded px-2 py-1">
+      </div>
+      <div>
+        <label class="block text-sm font-semibold mb-1" for="oct">オクターブ <span id="octV" class="text-slate-500">4</span></label>
+        <input id="oct" type="range" min="1" max="6" value="4" class="w-full">
+      </div>
+      <div>
+        <label class="block text-sm font-semibold mb-1" for="freq">基本周波数 <span id="freqV" class="text-slate-500">4.0</span></label>
+        <input id="freq" type="range" min="1" max="16" value="4" step="0.5" class="w-full">
+      </div>
+      <div>
+        <label class="block text-sm font-semibold mb-1" for="amp">振幅 <span id="ampV" class="text-slate-500">1.0</span></label>
+        <input id="amp" type="range" min="0.2" max="2" value="1" step="0.1" class="w-full">
+      </div>
+      <div>
+        <label class="block text-sm font-semibold mb-1" for="pers">永続性(減衰) <span id="persV" class="text-slate-500">0.5</span></label>
+        <input id="pers" type="range" min="0.2" max="0.9" value="0.5" step="0.05" class="w-full">
+      </div>
+      <div>
+        <label class="block text-sm font-semibold mb-1">プリセット</label>
+        <div class="grid grid-cols-2 gap-1 text-xs">
+          <button data-p="island" class="preset px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded">島</button>
+          <button data-p="continent" class="preset px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded">大陸</button>
+          <button data-p="mountain" class="preset px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded">山岳</button>
+          <button data-p="plain" class="preset px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded">平原</button>
+          <button data-p="snow" class="preset px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded">雪原</button>
+          <button data-p="ocean" class="preset px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded">海洋</button>
+          <button data-p="mix1" class="preset px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded">混合1</button>
+          <button data-p="mix2" class="preset px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded">混合2</button>
+        </div>
+      </div>
+      <div class="text-xs text-slate-500 border-t pt-2">
+        <p>配色：濃青(深海)→水色(浅海)→黄(砂)→緑(草)→深緑(森)→白(雪)</p>
+      </div>
+    </div>
+  </div>
+
+  <details class="mt-6 bg-white rounded-lg shadow p-3">
+    <summary class="cursor-pointer font-semibold">操作・実装メモ</summary>
+    <ul class="mt-2 text-sm space-y-1 list-disc list-inside">
+      <li>シード固定で同じ地形が再現されます。</li>
+      <li>オクターブを増やすと細部が増加（処理時間も増加）。</li>
+      <li>永続性は各オクターブの振幅減衰率。</li>
+      <li>外部送信ゼロ。設定はlocalStorageに自動保存されます。</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+'use strict';
+// 線形合同法 PRNG（シード再現性）
+function mulberry32(seed) {
+  return function() {
+    seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+    let t = seed;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+// Perlin Noise 2D（公知アルゴリズム・格子点ベクトル＋fade補間＋内積）
+class Perlin {
+  constructor(seed) {
+    const rng = mulberry32(seed);
+    this.perm = new Uint8Array(512);
+    const p = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) p[i] = i;
+    for (let i = 255; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [p[i], p[j]] = [p[j], p[i]];
+    }
+    for (let i = 0; i < 512; i++) this.perm[i] = p[i & 255];
+  }
+  fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+  lerp(a, b, t) { return a + t * (b - a); }
+  grad(hash, x, y) {
+    const h = hash & 7;
+    const u = h < 4 ? x : y;
+    const v = h < 4 ? y : x;
+    return ((h & 1) ? -u : u) + ((h & 2) ? -2 * v : 2 * v);
+  }
+  noise(x, y) {
+    const xi = Math.floor(x) & 255;
+    const yi = Math.floor(y) & 255;
+    const xf = x - Math.floor(x);
+    const yf = y - Math.floor(y);
+    const u = this.fade(xf);
+    const v = this.fade(yf);
+    const a  = this.perm[xi] + yi;
+    const aa = this.perm[a];
+    const ab = this.perm[a + 1];
+    const b  = this.perm[xi + 1] + yi;
+    const ba = this.perm[b];
+    const bb = this.perm[b + 1];
+    return this.lerp(
+      this.lerp(this.grad(aa, xf, yf), this.grad(ba, xf - 1, yf), u),
+      this.lerp(this.grad(ab, xf, yf - 1), this.grad(bb, xf - 1, yf - 1), u),
+      v
+    );
+  }
+  octaveNoise(x, y, octaves, persistence) {
+    let total = 0, freq = 1, amp = 1, max = 0;
+    for (let i = 0; i < octaves; i++) {
+      total += this.noise(x * freq, y * freq) * amp;
+      max += amp;
+      amp *= persistence;
+      freq *= 2;
+    }
+    return total / max;
+  }
+}
+
+// 標高 → 配色
+function elevationColor(e) {
+  // e: -1〜1 を 0〜1 に正規化
+  const v = (e + 1) * 0.5;
+  if (v < 0.30) return [13, 71, 161];    // 深海
+  if (v < 0.42) return [33, 150, 243];   // 浅海
+  if (v < 0.47) return [255, 235, 153];  // 砂浜
+  if (v < 0.60) return [129, 199, 132];  // 草原
+  if (v < 0.75) return [46, 125, 50];    // 森
+  if (v < 0.88) return [120, 100, 90];   // 岩
+  return [245, 245, 245];                // 雪
+}
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const W = cv.width, H = cv.height;
+
+const seedI = document.getElementById('seed');
+const octI = document.getElementById('oct');
+const freqI = document.getElementById('freq');
+const ampI = document.getElementById('amp');
+const persI = document.getElementById('pers');
+
+function updateLabels() {
+  document.getElementById('seedV').textContent = seedI.value;
+  document.getElementById('octV').textContent = octI.value;
+  document.getElementById('freqV').textContent = parseFloat(freqI.value).toFixed(1);
+  document.getElementById('ampV').textContent = parseFloat(ampI.value).toFixed(1);
+  document.getElementById('persV').textContent = parseFloat(persI.value).toFixed(2);
+}
+
+function generate() {
+  updateLabels();
+  const seed = parseInt(seedI.value, 10) || 0;
+  const oct = parseInt(octI.value, 10);
+  const freq = parseFloat(freqI.value);
+  const amp = parseFloat(ampI.value);
+  const pers = parseFloat(persI.value);
+
+  const perlin = new Perlin(seed);
+  const img = ctx.createImageData(W, H);
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const nx = x / W * freq;
+      const ny = y / H * freq;
+      let e = perlin.octaveNoise(nx, ny, oct, pers) * amp;
+      // クランプ
+      if (e > 1) e = 1; if (e < -1) e = -1;
+      const [r, g, b] = elevationColor(e);
+      const idx = (y * W + x) * 4;
+      img.data[idx] = r;
+      img.data[idx + 1] = g;
+      img.data[idx + 2] = b;
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  saveState();
+}
+
+function saveState() {
+  try {
+    localStorage.setItem('perlin-state', JSON.stringify({
+      seed: seedI.value, oct: octI.value, freq: freqI.value, amp: ampI.value, pers: persI.value
+    }));
+  } catch (e) {}
+}
+function loadState() {
+  try {
+    const s = JSON.parse(localStorage.getItem('perlin-state') || 'null');
+    if (s) {
+      seedI.value = s.seed; octI.value = s.oct; freqI.value = s.freq; ampI.value = s.amp; persI.value = s.pers;
+    }
+  } catch (e) {}
+}
+
+const presets = {
+  island:    { oct: 5, freq: 3.5, amp: 1.2, pers: 0.55 },
+  continent: { oct: 4, freq: 2.5, amp: 1.0, pers: 0.50 },
+  mountain:  { oct: 6, freq: 6.0, amp: 1.5, pers: 0.65 },
+  plain:     { oct: 2, freq: 3.0, amp: 0.6, pers: 0.40 },
+  snow:      { oct: 4, freq: 4.5, amp: 1.4, pers: 0.55 },
+  ocean:     { oct: 3, freq: 2.0, amp: 0.5, pers: 0.45 },
+  mix1:      { oct: 5, freq: 5.5, amp: 1.1, pers: 0.50 },
+  mix2:      { oct: 6, freq: 8.0, amp: 1.0, pers: 0.60 }
+};
+
+document.querySelectorAll('.preset').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const p = presets[btn.dataset.p];
+    if (!p) return;
+    octI.value = p.oct; freqI.value = p.freq; ampI.value = p.amp; persI.value = p.pers;
+    generate();
+  });
+});
+
+document.getElementById('genBtn').addEventListener('click', generate);
+document.getElementById('randBtn').addEventListener('click', () => {
+  seedI.value = Math.floor(Math.random() * 999999);
+  generate();
+});
+document.getElementById('pngBtn').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.download = `perlin-terrain-seed${seedI.value}.png`;
+  a.href = cv.toDataURL('image/png');
+  a.click();
+});
+
+[seedI, octI, freqI, ampI, persI].forEach(el => {
+  el.addEventListener('input', updateLabels);
+});
+
+loadState();
+updateLabels();
+generate();
+</script>
+</body>
+</html>
